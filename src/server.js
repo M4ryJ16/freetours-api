@@ -23,6 +23,7 @@ import authRoutes from './routes/auth.js'
 import i18nRoutes from './routes/i18n.js'
 import schedulerPlugin from './plugins/scheduler.js'
 import tourBookingSettingsRoutes, { bookingSettingsListRoutes } from './routes/bookingSettings.js'
+import placeRoutes from './routes/places.js'
 
 const fastify = Fastify({ logger: true })
 
@@ -64,6 +65,7 @@ await fastify.register(async (app) => {
   await app.register(tourBookingSettingsRoutes, { prefix: '/tours' })
   await app.register(bookingSettingsListRoutes, { prefix: '/booking-settings' })
   await app.register(i18nRoutes)
+  await app.register(placeRoutes, { prefix: '/places' })
 })
 
 fastify.setErrorHandler((error, request, reply) => {
