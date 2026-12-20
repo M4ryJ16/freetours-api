@@ -1,6 +1,7 @@
 import { getReservationsSummary } from '#services/reservationsSummary.js'
 import { runDailyReservationsSummary } from '#services/dailySummaryJob.js'
 import { DEFAULT_LANG } from '#services/translator.js'
+import { computeTotals, getBestDiscount } from '#services/pricing.js'
 
 // Optional ?lang=<code> on every route that emails a ticket to the
 // customer. Defaults to Spanish ('es'); any other value (e.g. 'en', 'fr',
@@ -45,6 +46,10 @@ function buildTicket(booking, info) {
     numberOfChildren: booking.number_of_children,
     numberOfBabies: booking.number_of_babies,
     numberOfPets: booking.number_of_pets,
+    unitPrice: booking.unit_price,
+    discountTitle: booking.discount_title,
+    discountPercentage: booking.discount_percentage,
+    totalPrice: booking.total_price,
     meetingPointLat: info.meeting_point_lat,
     meetingPointLng: info.meeting_point_lng
   }
@@ -89,7 +94,7 @@ export default async function bookingRoutes(fastify) {
       // the second one blocks until the first commits/rolls back, so
       // its capacity check below sees the first booking's quantity.
       const tour = await client.query(
-        'SELECT capacity, is_active FROM tours WHERE id = $1 FOR UPDATE',
+        'SELECT capacity, is_active, price FROM tours WHERE id = $1 FOR UPDATE',
         [tourId]
       )
       if (!tour.rows.length) {
@@ -159,13 +164,21 @@ export default async function bookingRoutes(fastify) {
         }
       }
 
+      // Price snapshot: computed here, server-side, never trusted from the
+      // client. Later changes to the tour price/discounts don't touch it.
+      const unitPrice = tour.rows[0].price
+      const discount = await getBestDiscount(client, tourId)
+      const { total } = computeTotals({ unitPrice, quantity, discountPercentage: discount?.percentage })
+
       let bookingRow
       try {
         const { rows } = await client.query(
-          `INSERT INTO bookings (customer_id, tour_id, tour_date_id, tour_schedule_id, quantity, number_of_children, number_of_babies, number_of_pets)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          `INSERT INTO bookings (customer_id, tour_id, tour_date_id, tour_schedule_id, quantity, number_of_children, number_of_babies, number_of_pets,
+                                 unit_price, discount_title, discount_percentage, total_price)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
           RETURNING *`,
-          [customerId, tourId, tourDateId, tourScheduleId, quantity, numberOfChildren, numberOfBabies, numberOfPets]
+          [customerId, tourId, tourDateId, tourScheduleId, quantity, numberOfChildren, numberOfBabies, numberOfPets,
+           unitPrice, discount?.title ?? null, discount?.percentage ?? null, total]
         )
         bookingRow = rows[0]
       } catch (err) {
@@ -388,12 +401,21 @@ export default async function bookingRoutes(fastify) {
         }
       }
 
+      // Keep the price/discount snapshot taken at booking time; only the
+      // total changes when the number of adults changes.
+      const { total } = computeTotals({
+        unitPrice: booking.unit_price,
+        quantity,
+        discountPercentage: booking.discount_percentage
+      })
+
       const { rows } = await client.query(
         `UPDATE bookings
-        SET tour_date_id = $1, tour_schedule_id = $2, quantity = $3, number_of_children = $4, number_of_babies = $5, number_of_pets = $6
-        WHERE id = $7
+        SET tour_date_id = $1, tour_schedule_id = $2, quantity = $3, number_of_children = $4, number_of_babies = $5, number_of_pets = $6,
+            total_price = $7
+        WHERE id = $8
         RETURNING *`,
-        [tourDateId, tourScheduleId, quantity, numberOfChildren, numberOfBabies, numberOfPets, id]
+        [tourDateId, tourScheduleId, quantity, numberOfChildren, numberOfBabies, numberOfPets, total, id]
       )
       await client.query('COMMIT')
 

@@ -332,8 +332,20 @@ export default fp(async function mailerPlugin(fastify) {
     const {
       bookingId, status, customerName, tourName,
       tourDate, departureTime, quantity, numberOfChildren, numberOfBabies, numberOfPets,
-      meetingPointLat, meetingPointLng
+      meetingPointLat, meetingPointLng,
+      unitPrice, discountTitle, discountPercentage, totalPrice
     } = ticket
+
+    // Pricing. A tour with a unit price of 0 is a free tour (tip-based);
+    // anything else is a priced tour, even if a 100% discount makes the
+    // total 0.00.
+    const isFree = !(Number(unitPrice) > 0)
+    const formatEuro = (n) => `${Number(n ?? 0).toFixed(2)}€`
+    const hasDiscount = Number(discountPercentage) > 0
+    const subtotal = Math.round(Number(unitPrice ?? 0) * quantity * 100) / 100
+    const discountLabel = hasDiscount
+      ? `${discountTitle} (-${Number(discountPercentage)}%)`
+      : null
 
     const partyLines = [
       `${quantity} ${quantity === 1 ? t.adult : t.adults}`,
@@ -373,12 +385,15 @@ export default fp(async function mailerPlugin(fastify) {
       `${t.textDepartureTime}: ${departureTime}`,
       `${t.textParty}: ${partyLines}`,
       `${t.textReference}: ${bookingId}`,
+      hasDiscount ? `${t.labelSubtotal}: ${formatEuro(subtotal)}` : null,
+      hasDiscount ? `${t.labelDiscount}: ${discountLabel}` : null,
+      `${t.labelFinalPrice}: ${formatEuro(totalPrice)}`,
       '',
       t.textMeetingPointOnMap,
       osmLink ? `${t.textViewOnOsm}: ${osmLink}` : null,
       manageUrl ? `${t.textManageBooking}: ${manageUrl}` : t.textContactUs,
       '',
-      freeTourNote,
+      isFree ? freeTourNote : null,
       '----------------------------------------',
       `${t.textPrivacy}: https://www.meriyotoursdublin.com/politicas-privacidad`,
       `© ${new Date().getFullYear()} ${brandName}`
@@ -500,7 +515,7 @@ export default fp(async function mailerPlugin(fastify) {
     // small italic text at low opacity so it sits into the parchment
     // background rather than calling attention to itself. Placed right
     // before the footer band, after everything else has already been read.
-    const freeTourNoteHtml = `
+    const freeTourNoteHtml = !isFree ? '' : `
       <p style="margin: 22px 0 0 0; font-size: 10.5px; font-style: italic; line-height: 1.5; color: ${COLORS.ink}; opacity: 0.55;">
         ${escape(freeTourNote)}
       </p>
@@ -537,7 +552,7 @@ export default fp(async function mailerPlugin(fastify) {
                 Meriyo Tours Dublín
               </p>
               <p style="margin: 3px 0 10px 0; font-size: 9px; letter-spacing: 0.6px; color: ${COLORS.goldSoft}; text-transform: uppercase;">
-                ${e('freeTourBadge')}
+                ${isFree ? e('freeTourBadge') : e('paidTourBadge')}
               </p>
               <h1 style="margin: 0; font-size: 22px; font-style: italic; font-weight: 700; color: ${COLORS.cream};">
                 ${headerTitle}
@@ -570,7 +585,9 @@ export default fp(async function mailerPlugin(fastify) {
                       ${detailRow(e('labelTime'), safe.departureTime)}
                       ${detailRow(e('labelParty'), safe.partyLines)}
                       ${detailRow(e('labelReference'), safe.bookingId)}
-                      ${detailRow(e('labelFinalPrice'), '0.00€', true)}
+                      ${hasDiscount ? detailRow(e('labelSubtotal'), escape(formatEuro(subtotal))) : ''}
+                      ${hasDiscount ? detailRow(e('labelDiscount'), `<span style="color:${COLORS.russet};">${escape(discountLabel)}</span>`) : ''}
+                      ${detailRow(e('labelFinalPrice'), escape(formatEuro(totalPrice)), true)}
                     </table>
                   </td>
                 </tr>
@@ -579,9 +596,9 @@ export default fp(async function mailerPlugin(fastify) {
               <p style="margin: 24px 0 10px 0; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: ${COLORS.gold}; text-transform: uppercase;">${e('meetingPoint')}</p>
               ${mapHtml}
 
-              <p style="margin: 20px 0 0 0; font-size: 11px; color: ${COLORS.ink}; opacity: 0.65; text-align:center;">
+              ${isFree ? `<p style="margin: 20px 0 0 0; font-size: 11px; color: ${COLORS.ink}; opacity: 0.65; text-align:center;">
                 ${e('freeTourReassurance')}
-              </p>
+              </p>` : ''}
 
               ${conditionalBookingNoticeHtml}
               ${arriveEarlyNoticeHtml}

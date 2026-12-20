@@ -1,3 +1,5 @@
+import { BEST_DISCOUNT_SQL } from '#services/pricing.js'
+
 // The meeting point is a specific OpenStreetMap location, not just a
 // name: an address label plus coordinates (and optionally an OSM
 // node/way/relation id). `lat`/`lng` are required — they're what the
@@ -25,6 +27,10 @@ const meetingPointSchema = {
 // DOUBLE PRECISION rather than an integer column.
 const durationHoursSchema = { type: 'number', exclusiveMinimum: 0 }
 
+// Euro price per adult (0 = free). Rounded to cents server-side (JSON-schema
+// multipleOf is unreliable with floating point, so it isn't used).
+const priceSchema = { type: 'number', minimum: 0, maximum: 100000 }
+
 const tourCreateSchema = {
   body: {
     type: 'object',
@@ -35,6 +41,7 @@ const tourCreateSchema = {
       image: { type: 'string', format: 'uuid' },
       meetingPoint: meetingPointSchema,
       durationHours: durationHoursSchema,
+      price: priceSchema,
       capacity: { type: 'integer', minimum: 1 },
       isActive: { type: 'boolean' }
     },
@@ -52,6 +59,7 @@ const tourUpdateSchema = {
       image: { type: ['string', 'null'], format: 'uuid' },
       meetingPoint: meetingPointSchema,
       durationHours: durationHoursSchema,
+      price: priceSchema,
       capacity: { type: 'integer', minimum: 1 },
       isActive: { type: 'boolean' }
     },
@@ -70,15 +78,15 @@ export default async function tourRoutes(fastify) {
 
     if (active !== undefined) {
       values.push(active === 'true' || active === true)
-      conditions.push(`is_active = $${values.length}`)
+      conditions.push(`t.is_active = $${values.length}`)
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
     values.push(Number(limit), Number(offset))
 
     const { rows } = await pg.query(
-      `SELECT * FROM tours ${where}
-       ORDER BY created_at DESC
+      `SELECT t.*, ${BEST_DISCOUNT_SQL} AS discount FROM tours t ${where}
+       ORDER BY t.created_at DESC
        LIMIT $${values.length - 1} OFFSET $${values.length}`,
       values
     )
@@ -102,7 +110,16 @@ export default async function tourRoutes(fastify) {
                 ) ORDER BY s.position ASC)
                 FROM tour_stops s
                 WHERE s.tour_id = t.id
-              ), '[]') AS stops
+              ), '[]') AS stops,
+              ${BEST_DISCOUNT_SQL} AS discount,
+              COALESCE((
+                SELECT json_agg(jsonb_build_object(
+                  'id', d.id, 'title', d.title, 'description', d.description,
+                  'percentage', d.percentage::float8
+                ) ORDER BY d.percentage DESC)
+                FROM tour_discounts d
+                WHERE d.tour_id = t.id AND d.is_active = true
+              ), '[]') AS discounts
       FROM tours t
       LEFT JOIN gallery g ON g.tour_id = t.id
       LEFT JOIN images i ON i.id = g.image_id
@@ -119,16 +136,17 @@ export default async function tourRoutes(fastify) {
   // --- Publish-protected: creating/editing/removing catalog content ---
 
   fastify.post('/', { schema: tourCreateSchema, preHandler: fastify.requirePublishKey }, async (request, reply) => {
-    const { name, description, image, meetingPoint, durationHours, capacity, isActive = true } = request.body
+    const { name, description, image, meetingPoint, durationHours, price: rawPrice = 0, capacity, isActive = true } = request.body
+    const price = Math.round(rawPrice * 100) / 100
     try {
       const { rows } = await pg.query(
-        `INSERT INTO tours (name, description, image, meeting_point, meeting_point_lat, meeting_point_lng, meeting_point_osm_id, duration_hours, capacity, is_active)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        `INSERT INTO tours (name, description, image, meeting_point, meeting_point_lat, meeting_point_lng, meeting_point_osm_id, duration_hours, price, capacity, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING *`,
         [
           name, description, image ?? null,
           meetingPoint.address ?? null, meetingPoint.lat, meetingPoint.lng, meetingPoint.osmId ?? null,
-          durationHours ?? null, capacity ?? null, isActive
+          durationHours ?? null, price, capacity ?? null, isActive
         ]
       )
       reply.code(201)
@@ -143,6 +161,7 @@ export default async function tourRoutes(fastify) {
 
   fastify.patch('/:id', { schema: tourUpdateSchema, preHandler: fastify.requirePublishKey }, async (request, reply) => {
     const { id } = request.params
+    if (request.body.price !== undefined) request.body.price = Math.round(request.body.price * 100) / 100
 
     const sets = []
     const values = []
@@ -162,6 +181,7 @@ export default async function tourRoutes(fastify) {
       description: 'description',
       image: 'image',
       durationHours: 'duration_hours',
+      price: 'price',
       capacity: 'capacity',
       isActive: 'is_active'
     }
